@@ -904,12 +904,13 @@ function ChecklistContent({ kind }: { kind: ChecklistKind }) {
                             )}
                           </div>
 
-                          <div className="flex shrink-0 items-center gap-1 opacity-100 sm:opacity-0 sm:transition sm:group-hover:opacity-100">
+                          <div className="flex shrink-0 items-center gap-1">
                             <button
                               type="button"
                               onClick={() => openEditItemForm(item)}
                               className="rounded-lg p-2 text-muted-foreground transition hover:bg-secondary hover:text-foreground"
-                              aria-label="Modifica voce"
+                              aria-label={`Modifica voce: ${item.text}`}
+                              title="Modifica voce"
                             >
                               <Pencil className="size-4" />
                             </button>
@@ -917,7 +918,8 @@ function ChecklistContent({ kind }: { kind: ChecklistKind }) {
                               type="button"
                               onClick={() => void deleteItem(item)}
                               className="rounded-lg p-2 text-muted-foreground transition hover:bg-red-500/10 hover:text-red-400"
-                              aria-label="Elimina voce"
+                              aria-label={`Elimina voce: ${item.text}`}
+                              title="Elimina voce"
                             >
                               <Trash2 className="size-4" />
                             </button>
