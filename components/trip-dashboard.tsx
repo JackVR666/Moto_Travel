@@ -215,6 +215,10 @@ export function TripDashboard() {
   const [expenseAmount, setExpenseAmount] = useState<string>('')
   const [expenseNotes, setExpenseNotes] = useState<string>('')
   const [expenseDate, setExpenseDate] = useState<string>('')
+  const [showNewExpenseCategory, setShowNewExpenseCategory] = useState(false)
+  const [newExpenseCategory, setNewExpenseCategory] = useState('')
+  const [savingExpenseCategory, setSavingExpenseCategory] = useState(false)
+  const [expenseCategoryError, setExpenseCategoryError] = useState<string | null>(null)
 
   // Note viaggio testuali libere
   const [tripNotes, setTripNotes] = useState<string>('')
@@ -261,9 +265,49 @@ export function TripDashboard() {
       .select('id, name')
       .order('id', { ascending: true })
     
-    if (data && data.length > 0) {
+    if (data) {
       setExpenseCategories(data)
-      setSelectedCatId(data[0].id)
+      setSelectedCatId((current) => data.some((category) => category.id === current) ? current : (data[0]?.id ?? 0))
+    }
+  }
+
+  const createExpenseCategory = async () => {
+    const name = newExpenseCategory.trim()
+    if (!name || savingExpenseCategory) return
+
+    setSavingExpenseCategory(true)
+    setExpenseCategoryError(null)
+    try {
+      // Read the latest categories before inserting, so an existing name is reused.
+      const { data: current, error: readError } = await supabase
+        .from('expense_categories')
+        .select('id, name')
+        .order('id', { ascending: true })
+      if (readError) throw readError
+
+      const categories = current ?? []
+      const existing = categories.find((category) =>
+        category.name.trim().toLocaleLowerCase('it-IT') === name.toLocaleLowerCase('it-IT'))
+      if (existing) {
+        setExpenseCategories(categories)
+        setSelectedCatId(existing.id)
+      } else {
+        const { data, error: insertError } = await supabase
+          .from('expense_categories')
+          .insert({ name })
+          .select('id, name')
+          .single()
+        if (insertError) throw insertError
+        setExpenseCategories([...categories, data])
+        setSelectedCatId(data.id)
+      }
+      setNewExpenseCategory('')
+      setShowNewExpenseCategory(false)
+    } catch (error) {
+      console.error('Errore creazione categoria spesa:', error)
+      setExpenseCategoryError('Impossibile salvare la categoria. Riprova.')
+    } finally {
+      setSavingExpenseCategory(false)
     }
   }
 
@@ -1075,6 +1119,10 @@ for (const p of pointsData ?? []) {
   }
 
   const addExpense = () => {
+    if (!expenseCategories.some((category) => category.id === selectedCatId)) {
+      alert('Seleziona o crea una categoria di spesa.')
+      return
+    }
     const amount = parseFloat(expenseAmount)
     if (Number.isNaN(amount) || amount <= 0) {
       alert('Inserisci un importo valido.')
@@ -2176,21 +2224,76 @@ for (const p of pointsData ?? []) {
 
                       <div className="grid min-w-0 grid-cols-2 gap-2 rounded-lg border border-border/40 bg-secondary/10 p-2.5 sm:grid-cols-3 sm:gap-2.5 sm:p-3">
                         <div className="col-span-2 min-w-0 space-y-0.5 sm:col-span-1">
-                          <span className="text-[8px] font-bold uppercase text-muted-foreground sm:text-[10px]">
-                            Categoria
-                          </span>
+                          <div className="flex items-center justify-between gap-1">
+                            <label htmlFor="expense-category" className="text-[8px] font-bold uppercase text-muted-foreground sm:text-[10px]">
+                              Categoria
+                            </label>
+                          </div>
+                          <div className="flex items-center gap-1">
                           <select
-                            value={selectedCatId}
+                            id="expense-category"
+                            value={selectedCatId || ''}
                             onChange={(e) => setSelectedCatId(parseInt(e.target.value))}
                             className="h-9 w-full min-w-0 rounded-md border border-border bg-background px-2 text-[10px] font-medium text-foreground focus:outline-none sm:text-xs"
                           >
+                            {expenseCategories.length === 0 && <option value="">Nessuna categoria</option>}
                             {expenseCategories.map((cat) => (
                               <option key={cat.id} value={cat.id}>
                                 {cat.name}
                               </option>
                             ))}
                           </select>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowNewExpenseCategory((current) => !current)
+                              setExpenseCategoryError(null)
+                            }}
+                            aria-label="Nuova categoria di spesa"
+                            aria-expanded={showNewExpenseCategory}
+                            title="Nuova categoria di spesa"
+                            className="flex h-9 shrink-0 items-center justify-center gap-1 rounded-md border border-primary/40 bg-primary/10 px-2 text-[10px] font-bold text-primary hover:bg-primary/20"
+                          >
+                            <Plus className="size-3.5" />
+                            <span>Nuova</span>
+                          </button>
+                          </div>
                         </div>
+
+                        {showNewExpenseCategory && (
+                          <div className="col-span-2 min-w-0 space-y-2 rounded-lg border border-primary/30 bg-background/70 p-3 sm:col-span-3">
+                            <label htmlFor="new-expense-category" className="block text-xs font-semibold text-foreground">Nuova categoria di spesa</label>
+                            <div className="flex flex-wrap gap-2">
+                              <input
+                                id="new-expense-category"
+                                type="text"
+                                autoFocus
+                                maxLength={100}
+                                placeholder="Es. Pacchetto viaggio"
+                                value={newExpenseCategory}
+                                disabled={savingExpenseCategory}
+                                onChange={(e) => setNewExpenseCategory(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault()
+                                    void createExpenseCategory()
+                                  }
+                                }}
+                                className="h-9 min-w-0 flex-1 rounded-md border border-border bg-background px-2.5 text-xs text-foreground"
+                              />
+                              <Button type="button" size="sm" disabled={savingExpenseCategory || !newExpenseCategory.trim()} onClick={() => void createExpenseCategory()}>
+                                {savingExpenseCategory ? <Loader2 className="size-3.5 animate-spin" /> : <Plus className="size-3.5" />}
+                                Salva
+                              </Button>
+                              <button type="button" disabled={savingExpenseCategory} onClick={() => {
+                                setShowNewExpenseCategory(false)
+                                setNewExpenseCategory('')
+                                setExpenseCategoryError(null)
+                              }} className="rounded-md px-2 text-xs text-muted-foreground hover:text-foreground">Annulla</button>
+                            </div>
+                            {expenseCategoryError && <p role="alert" className="text-xs text-red-400">{expenseCategoryError}</p>}
+                          </div>
+                        )}
 
                         <div className="min-w-0 space-y-0.5">
                           <span className="text-[8px] font-bold uppercase text-muted-foreground sm:text-[10px]">
