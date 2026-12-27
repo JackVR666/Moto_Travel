@@ -15,5 +15,6 @@ export type TravelChecklistSection = {
   title: string
   position: number
   created_at: string
+  checklist_scope?: 'all' | 'auto' | 'plane'
   items: TravelChecklistItem[]
 }

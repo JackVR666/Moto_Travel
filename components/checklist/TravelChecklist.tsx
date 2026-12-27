@@ -25,6 +25,7 @@ import type {
 type SectionFormState = {
   id: string | null
   title: string
+  scope: ChecklistScope
 }
 
 type ItemFormState = {
@@ -38,6 +39,7 @@ type ItemFormState = {
 const EMPTY_SECTION_FORM: SectionFormState = {
   id: null,
   title: '',
+  scope: 'all',
 }
 
 const EMPTY_ITEM_FORM: ItemFormState = {
@@ -61,7 +63,39 @@ function sortChecklist(
     }))
 }
 
+type ChecklistKind = 'moto' | 'travel'
+type ChecklistScope = 'all' | 'auto' | 'plane'
+
 export default function TravelChecklist() {
+  const [kind, setKind] = useState<ChecklistKind>('moto')
+
+  return (
+    <div className="mx-auto w-full max-w-6xl space-y-5">
+      <div className="grid grid-cols-2 gap-2 rounded-2xl border border-border bg-card p-2" aria-label="Tipo di checklist">
+        {([
+          { value: 'moto', label: '🏍️ Moto' },
+          { value: 'travel', label: '🚗 ✈️ Auto e aereo' },
+        ] as const).map(({ value, label }) => (
+          <button
+            key={value}
+            type="button"
+            aria-pressed={kind === value}
+            onClick={() => setKind(value)}
+            className={`rounded-xl px-3 py-3 text-sm font-bold transition ${kind === value ? 'bg-amber-500 text-black' : 'text-muted-foreground hover:bg-secondary hover:text-foreground'}`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      <ChecklistContent key={kind} kind={kind} />
+    </div>
+  )
+}
+
+function ChecklistContent({ kind }: { kind: ChecklistKind }) {
+  const [scope, setScope] = useState<ChecklistScope>('all')
+  const [legacySchema, setLegacySchema] = useState(false)
+  const [loadFailed, setLoadFailed] = useState(false)
   const [sections, setSections] = useState<TravelChecklistSection[]>([])
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -77,14 +111,17 @@ export default function TravelChecklist() {
     try {
       setLoading(true)
       setErrorMessage(null)
+      setLoadFailed(false)
+      setLegacySchema(false)
 
-      const { data, error } = await supabase
+      const query = (legacy = false) => supabase
         .from('travel_checklist_sections')
         .select(`
           id,
           title,
           position,
           created_at,
+          ${legacy ? '' : 'checklist_scope,'}
           items:travel_checklist_items (
             id,
             section_id,
@@ -99,30 +136,52 @@ export default function TravelChecklist() {
         `)
         .order('position', { ascending: true })
 
+      let { data, error } = await query().eq('checklist_kind', kind)
+
+      // Keep the existing motorcycle checklist usable during the database upgrade.
+      if (error && (error.code === '42703' || error.code === 'PGRST204') &&
+          (error.message.includes('checklist_kind') || error.message.includes('checklist_scope'))) {
+        setLegacySchema(true)
+        if (kind === 'travel') {
+          setLoadFailed(true)
+          setErrorMessage('Per attivare la checklist Auto e aereo, esegui prima la migrazione delle checklist in Supabase.')
+          return
+        }
+        const legacy = await query(true)
+        data = legacy.data
+        error = legacy.error
+      }
+
       if (error) throw error
 
       setSections(
-        sortChecklist((data ?? []) as TravelChecklistSection[]),
+        sortChecklist((data ?? []) as unknown as TravelChecklistSection[]),
       )
     } catch (error) {
       console.error(
         'Errore durante il caricamento della checklist:',
         error,
       )
+      setLoadFailed(true)
       setErrorMessage(
         'Non è stato possibile caricare la checklist.',
       )
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [kind])
 
   useEffect(() => {
     void loadChecklist()
   }, [loadChecklist])
 
+  const visibleSections = useMemo(() =>
+    kind === 'moto' || scope === 'all' ? sections : sections.filter(
+      (section) => !section.checklist_scope || section.checklist_scope === 'all' || section.checklist_scope === scope,
+    ), [kind, scope, sections])
+
   const totals = useMemo(() => {
-    const items = sections.flatMap((section) => section.items)
+    const items = visibleSections.flatMap((section) => section.items)
     const completed = items.filter((item) => item.is_completed).length
     const missingEssential = items.filter(
       (item) => item.is_essential && !item.is_completed,
@@ -137,7 +196,7 @@ export default function TravelChecklist() {
           ? Math.round((completed / items.length) * 100)
           : 0,
     }
-  }, [sections])
+  }, [visibleSections])
 
   function showSuccess(message: string) {
     setSuccessMessage(message)
@@ -145,13 +204,14 @@ export default function TravelChecklist() {
   }
 
   function openNewSectionForm() {
-    setSectionForm({ ...EMPTY_SECTION_FORM })
+    setSectionForm({ ...EMPTY_SECTION_FORM, scope: kind === 'travel' ? scope : 'all' })
   }
 
   function openEditSectionForm(section: TravelChecklistSection) {
     setSectionForm({
       id: section.id,
       title: section.title,
+      scope: section.checklist_scope ?? 'all',
     })
   }
 
@@ -189,7 +249,7 @@ export default function TravelChecklist() {
       if (sectionForm.id) {
         const { error } = await supabase
           .from('travel_checklist_sections')
-          .update({ title })
+          .update({ title, ...(kind === 'travel' ? { checklist_scope: sectionForm.scope } : {}) })
           .eq('id', sectionForm.id)
 
         if (error) throw error
@@ -197,7 +257,7 @@ export default function TravelChecklist() {
         setSections((current) =>
           current.map((section) =>
             section.id === sectionForm.id
-              ? { ...section, title }
+              ? { ...section, title, checklist_scope: sectionForm.scope }
               : section,
           ),
         )
@@ -211,8 +271,12 @@ export default function TravelChecklist() {
 
         const { data, error } = await supabase
           .from('travel_checklist_sections')
-          .insert({ title, position: nextPosition })
-          .select('id, title, position, created_at')
+          .insert({
+            title,
+            position: nextPosition,
+            ...(legacySchema ? {} : { checklist_kind: kind, checklist_scope: sectionForm.scope }),
+          })
+          .select(legacySchema ? 'id, title, position, created_at' : 'id, title, position, created_at, checklist_scope')
           .single()
 
         if (error) throw error
@@ -221,7 +285,7 @@ export default function TravelChecklist() {
           sortChecklist([
             ...current,
             {
-              ...(data as Omit<TravelChecklistSection, 'items'>),
+              ...(data as unknown as Omit<TravelChecklistSection, 'items'>),
               items: [],
             },
           ]),
@@ -495,7 +559,7 @@ export default function TravelChecklist() {
   }
 
   async function resetChecklist() {
-    if (totals.completed === 0) {
+    if (!sections.some((section) => section.items.some((item) => item.is_completed))) {
       setErrorMessage(
         'La checklist è già completamente da preparare.',
       )
@@ -503,7 +567,7 @@ export default function TravelChecklist() {
     }
 
     const confirmed = window.confirm(
-      'Vuoi preparare un nuovo viaggio?\n\nVerranno eliminate tutte le spunte, ma capitoli e voci resteranno invariati.',
+      `Vuoi azzerare la checklist ${kind === 'moto' ? 'Moto' : 'Auto e aereo'}?\n\nVerranno eliminate solo le spunte di questa lista. Capitoli e voci resteranno invariati.`,
     )
 
     if (!confirmed) return
@@ -519,6 +583,7 @@ export default function TravelChecklist() {
           completed_at: null,
         })
         .eq('is_completed', true)
+        .in('section_id', sections.map((section) => section.id))
 
       if (error) throw error
 
@@ -560,8 +625,33 @@ export default function TravelChecklist() {
     )
   }
 
+  if (loadFailed) {
+    return (
+      <section className="rounded-2xl border border-amber-500/30 bg-card p-5 space-y-4">
+        <p role="alert" className="text-sm text-amber-500">{errorMessage}</p>
+        <button type="button" onClick={() => void loadChecklist()} className="inline-flex items-center gap-2 rounded-xl border border-border bg-secondary px-4 py-2 text-sm font-bold">
+          <RefreshCcw className="size-4" /> Riprova
+        </button>
+      </section>
+    )
+  }
+
   return (
     <div className="mx-auto w-full max-w-6xl space-y-5">
+      {kind === 'travel' && (
+        <div className="flex flex-wrap gap-2" aria-label="Filtra per mezzo di trasporto">
+          {([
+            { value: 'all', label: 'Tutti i capitoli' },
+            { value: 'auto', label: 'Solo auto' },
+            { value: 'plane', label: 'Solo aereo' },
+          ] as const).map(({ value, label }) => (
+            <button key={value} type="button" aria-pressed={scope === value}
+              onClick={() => setScope(value)}
+              className={`rounded-xl border px-3 py-2 text-xs font-bold transition ${scope === value ? 'border-amber-500 bg-amber-500/15 text-amber-500' : 'border-border bg-card text-muted-foreground hover:bg-secondary'}`}
+            >{label}</button>
+          ))}
+        </div>
+      )}
       {errorMessage && (
         <div className="flex items-start justify-between gap-4 rounded-2xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-300">
           <div className="flex items-start gap-2">
@@ -594,11 +684,10 @@ export default function TravelChecklist() {
                 Preparazione viaggio
               </p>
               <h1 className="mt-2 text-2xl font-black tracking-tight text-foreground sm:text-3xl">
-                Checklist partenza
+                Checklist {kind === 'moto' ? 'Moto' : 'Auto e aereo'}
               </h1>
               <p className="mt-2 max-w-2xl text-sm leading-6 text-muted-foreground">
-                Una checklist permanente che puoi migliorare viaggio dopo
-                viaggio.
+                {kind === 'moto' ? 'La tua checklist dedicata ai viaggi in moto.' : 'La tua lista per i bagagli e le partenze in auto o in aereo. Usa i capitoli specifici in base al mezzo.'}
               </p>
             </div>
 
@@ -692,7 +781,7 @@ export default function TravelChecklist() {
         </section>
       )}
 
-      {sections.length === 0 ? (
+      {visibleSections.length === 0 ? (
         <section className="rounded-3xl border border-dashed border-border bg-card px-6 py-14 text-center">
           <div className="mx-auto flex size-14 items-center justify-center rounded-2xl border border-border bg-secondary/40">
             <CheckCircle2 className="size-7 text-muted-foreground" />
@@ -701,8 +790,7 @@ export default function TravelChecklist() {
             La checklist è vuota
           </h2>
           <p className="mx-auto mt-2 max-w-md text-sm leading-6 text-muted-foreground">
-            Crea il primo capitolo, per esempio Documenti, Moto,
-            Abbigliamento oppure Elettronica.
+            Crea il primo capitolo, per esempio Documenti, Abbigliamento oppure Elettronica.
           </p>
           <button
             type="button"
@@ -715,7 +803,7 @@ export default function TravelChecklist() {
         </section>
       ) : (
         <div className="grid gap-5 xl:grid-cols-2">
-          {sections.map((section) => {
+          {visibleSections.map((section) => {
             const completedItems = section.items.filter(
               (item) => item.is_completed,
             ).length
@@ -856,7 +944,7 @@ export default function TravelChecklist() {
         </div>
       )}
 
-      {sections.length > 0 && (
+      {visibleSections.length > 0 && (
         <button
           type="button"
           onClick={openNewSectionForm}
@@ -909,6 +997,18 @@ export default function TravelChecklist() {
                 placeholder="Esempio: Documenti"
                 className="w-full rounded-xl border border-border bg-background px-4 py-3 text-sm text-foreground outline-none transition placeholder:text-muted-foreground focus:border-amber-500/60 focus:ring-2 focus:ring-amber-500/10"
               />
+              {kind === 'travel' && (
+                <>
+                  <label htmlFor="section-scope" className="block pt-3 text-sm font-bold text-foreground">Valido per</label>
+                  <select id="section-scope" value={sectionForm.scope}
+                    onChange={(event) => setSectionForm((current) => current ? { ...current, scope: event.target.value as ChecklistScope } : null)}
+                    className="w-full rounded-xl border border-border bg-background px-4 py-3 text-sm text-foreground">
+                    <option value="all">Auto e aereo</option>
+                    <option value="auto">Solo auto</option>
+                    <option value="plane">Solo aereo</option>
+                  </select>
+                </>
+              )}
             </div>
 
             <footer className="flex justify-end gap-3 border-t border-border bg-secondary/20 px-5 py-4">
